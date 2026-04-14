@@ -30,7 +30,7 @@ class AlibabaCloudPluginCredentialProvider(PluginCredentialProvider):
         audience_scope = self._convert_scope(scope)
         credential = CredentialClient()
         config = Config()
-        config.endpoint = IDaaSCredentialProviderFactory.get_openapi_endpoint()
+        config.endpoint = self._process_openapi_endpoint(None)
         config.credential = credential
 
         try:
@@ -62,6 +62,33 @@ class AlibabaCloudPluginCredentialProvider(PluginCredentialProvider):
         except Exception as e:
             logger.error("Error Message: %s", str(e))
             raise CredentialException(error_message=str(e), cause=e) from e
+
+    def _process_openapi_endpoint(self, open_api_endpoint: str | None) -> str | None:
+        """
+        Get and process the OpenAPI Endpoint.
+
+        Prioritize the provided endpoint, otherwise retrieve from factory method.
+        Remove http:// or https:// prefix from the endpoint.
+
+        Args:
+            open_api_endpoint: Optional OpenAPI endpoint string
+
+        Returns:
+            Processed endpoint string, or None
+        """
+        real_endpoint = (
+            open_api_endpoint if open_api_endpoint else IDaaSCredentialProviderFactory.get_openapi_endpoint()
+        )
+
+        if not real_endpoint or not real_endpoint.strip():
+            return real_endpoint
+
+        if real_endpoint.startswith("https://"):
+            real_endpoint = real_endpoint[8:]
+        elif real_endpoint.startswith("http://"):
+            real_endpoint = real_endpoint[7:]
+
+        return real_endpoint
 
     def _convert_scope(self, scopes: str) -> AudienceScope:
         scope_list = ScopeUtil.split_scope(scopes)

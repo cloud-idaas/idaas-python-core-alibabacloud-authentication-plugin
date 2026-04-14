@@ -192,12 +192,9 @@ wheels = [
 
 [[package]]
 name = "alibabacloud-credentials-api"
-version = "1.0.1"
-source = { registry = "http://yum.tbsite.net/aliyun-pypi/simple/" }
-sdist = { url = "http://yum.tbsite.net/aliyun-pypi/packages/alibabacloud-credentials-api/alibabacloud-credentials-api-1.0.1.tar.gz", hash = "sha256:045b74b4d6b340287f9d4647f855c0c61cbd691b7c0cfee77b8db6d3fce229cf" }
-wheels = [
-    { url = "http://yum.tbsite.net/aliyun-pypi/packages/alibabacloud-credentials-api/alibabacloud_credentials_api-1.0.1-py3-none-any.whl", hash = "sha256:cea6cf0a64c90176e812eec26e074063f8c0a38b0c7c00ef59c64e58105ee2e8" },
-]
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a0/87/1d7019d23891897cb076b2f7e3c81ab3c2ba91de3bb067196f675d60d34c/alibabacloud-credentials-api-1.0.0.tar.gz", hash = "sha256:8c340038d904f0218d7214a8f4088c31912bfcf279af2cbc7d9be4897a97dd2f", size = 2330, upload-time = "2025-01-13T05:53:04.931Z" }
 
 [[package]]
 name = "alibabacloud-eiam20211201"
@@ -649,17 +646,53 @@ wheels = [
 [[package]]
 name = "cloud-idaas-core"
 version = "0.0.2b0"
-source = { registry = "http://yum.tbsite.net/aliyun-pypi/simple/" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
     { name = "pyjwt" },
     { name = "requests" },
     { name = "urllib3" },
 ]
-sdist = { url = "http://yum.tbsite.net/aliyun-pypi/packages/cloud-idaas-core/cloud_idaas_core-0.0.2b0.tar.gz", hash = "sha256:23b92ddd0cba0be920e2941acc2673238efa404be24b00465940388bc7c13c2c" }
+sdist = { url = "https://files.pythonhosted.org/packages/72/16/0364bd6760f7632689187b96a35ba80f5e056a0979718d1737cdb5aa8977/cloud_idaas_core-0.0.2b0.tar.gz", hash = "sha256:689e1a07776d9d9c446de89531042436dd5cbf70099ffa1db771a5059da2165e", size = 46270, upload-time = "2026-03-05T08:53:38.992Z" }
 wheels = [
-    { url = "http://yum.tbsite.net/aliyun-pypi/packages/cloud-idaas-core/cloud_idaas_core-0.0.2b0-py3-none-any.whl", hash = "sha256:af3314a3c1bc8c4d802b41b58164282a833f09ff38e36e90d716ff8a29ac8fc4" },
+    { url = "https://files.pythonhosted.org/packages/2f/2f/22548bda62194ac023e82a4f5d0321b377b56adecd82fd90cc2f88e9f32a/cloud_idaas_core-0.0.2b0-py3-none-any.whl", hash = "sha256:d55575b30424e8a6facd41502f234eab8b39e4808fdfb725de73952a64622749", size = 71405, upload-time = "2026-03-05T08:53:37.233Z" },
 ]
+
+[[package]]
+name = "cloud-idaas-core-alibabacloud-authentication-plugin"
+version = "0.0.1b1"
+source = { editable = "." }
+dependencies = [
+    { name = "alibabacloud-eiam20211201" },
+    { name = "cloud-idaas-core" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "black", version = "25.11.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "black", version = "26.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
+    { name = "build" },
+    { name = "flake8" },
+    { name = "mypy" },
+    { name = "pytest", version = "8.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "pytest", version = "9.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
+    { name = "pytest-cov" },
+    { name = "twine" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "alibabacloud-eiam20211201", specifier = ">=2.13.2" },
+    { name = "black", marker = "extra == 'dev'", specifier = ">=21.0.0" },
+    { name = "build", marker = "extra == 'dev'", specifier = ">=0.7.0" },
+    { name = "cloud-idaas-core", specifier = ">=0.0.2b0" },
+    { name = "flake8", marker = "extra == 'dev'", specifier = ">=3.8.0" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=0.900" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=6.0.0" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=2.10.0" },
+    { name = "twine", marker = "extra == 'dev'", specifier = ">=3.4.0" },
+]
+provides-extras = ["dev"]
 
 [[package]]
 name = "colorama"
@@ -1153,42 +1186,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/6d/04/c2156091427636080
 wheels = [
     { url = "https://files.pythonhosted.org/packages/42/77/de194443bf38daed9452139e960c632b0ef9f9a5dd9ce605fdf18ca9f1b1/id-1.6.1-py3-none-any.whl", hash = "sha256:f5ec41ed2629a508f5d0988eda142e190c9c6da971100612c4de9ad9f9b237ca", size = 14689, upload-time = "2026-02-04T16:19:40.051Z" },
 ]
-
-[[package]]
-name = "idaas-python-core-alibabacloud-authentication-plugin"
-version = "0.0.1b0"
-source = { editable = "." }
-dependencies = [
-    { name = "alibabacloud-eiam20211201" },
-    { name = "cloud-idaas-core" },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "black", version = "25.11.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
-    { name = "black", version = "26.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
-    { name = "build" },
-    { name = "flake8" },
-    { name = "mypy" },
-    { name = "pytest", version = "8.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
-    { name = "pytest", version = "9.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
-    { name = "pytest-cov" },
-    { name = "twine" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "alibabacloud-eiam20211201", specifier = ">=2.13.2" },
-    { name = "black", marker = "extra == 'dev'", specifier = ">=21.0.0" },
-    { name = "build", marker = "extra == 'dev'", specifier = ">=0.7.0" },
-    { name = "cloud-idaas-core", specifier = ">=0.0.2b0" },
-    { name = "flake8", marker = "extra == 'dev'", specifier = ">=3.8.0" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=0.900" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=6.0.0" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=2.10.0" },
-    { name = "twine", marker = "extra == 'dev'", specifier = ">=3.4.0" },
-]
-provides-extras = ["dev"]
 
 [[package]]
 name = "idna"

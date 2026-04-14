@@ -1,5 +1,7 @@
 # cloud-idaas-core-alibabacloud-authentication-plugin
 
+[简体中文](README_zh.md) | English
+
 [![Python Version](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
 [![Development Status](https://img.shields.io/badge/status-Beta-orange)](https://pypi.org/project/cloud-idaas-core-alibabacloud-authentication-plugin/)
@@ -40,7 +42,7 @@ Create a configuration file `~/.cloud_idaas/client_config.json`:
     "scope": "your-requested-scope",
     "openApiEndpoint": "eiam.[region_id].aliyuncs.com",
     "authnConfiguration": {
-        "authenticationSubject": "CLIENT",
+        "identityType": "CLIENT",
         "authnMethod": "PLUGIN",
         "pluginName": "alibabacloudPluginCredentialProvider"
     }
@@ -76,7 +78,7 @@ print(f"Access Token: {access_token}")
     "scope": "api.example.com|read:file",
     "openApiEndpoint": "eiam.[region_id].aliyuncs.com",
     "authnConfiguration": {
-        "authenticationSubject": "CLIENT",
+        "identityType": "CLIENT",
         "authnMethod": "PLUGIN",
         "pluginName": "alibabacloudPluginCredentialProvider"
     },
@@ -107,7 +109,7 @@ To use this plugin, set the `authnMethod` to `PLUGIN` and specify the plugin nam
 ```json
 {
     "authnConfiguration": {
-        "authenticationSubject": "CLIENT",
+        "identityType": "CLIENT",
         "authnMethod": "PLUGIN",
         "pluginName": "alibabacloudPluginCredentialProvider"
     }
