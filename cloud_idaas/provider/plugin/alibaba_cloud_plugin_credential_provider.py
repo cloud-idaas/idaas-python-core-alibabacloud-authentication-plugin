@@ -1,84 +1,158 @@
-import logging
+from __future__ import annotations
 
-from alibabacloud_credentials.client import Client as CredentialClient
-from alibabacloud_eiam20211201.client import Client
+import logging
+import time
+from collections.abc import Mapping
+from contextlib import contextmanager
+from threading import get_ident
+
 from alibabacloud_eiam20211201.models import (
     GenerateOauthTokenRequest,
-    GenerateOauthTokenResponse,
 )
-from alibabacloud_tea_openapi.models import Config
-from Tea.exceptions import TeaException
 
 from cloud_idaas.core import (
     ClientException,
-    ConfigException,
     CredentialException,
-    ErrorCode,
     IDaaSCredentialProviderFactory,
     IDaaSTokenResponse,
     PluginCredentialProvider,
     ScopeUtil,
     ServerException,
 )
+from cloud_idaas.core.config import UserAgentConfig
+from cloud_idaas.core.util import sanitize_diagnostic
 from cloud_idaas.provider.plugin.audience_scope import AudienceScope
 
-logger = logging.getLogger(__name__)
+from ._tea_response import call_with_error_metadata
+
+
+@contextmanager
+def _without_credential_wire_debug():
+    # The default credential chain also uses legacy Tea for STS and metadata.
+    logger = logging.getLogger("alibabacloud-tea")
+    thread = get_ident()
+
+    def keep_record(record):
+        return get_ident() != thread or record.levelno > logging.DEBUG
+
+    logger.addFilter(keep_record)
+    try:
+        yield
+    finally:
+        logger.removeFilter(keep_record)
+
+
+def _credential_client():
+    from alibabacloud_credentials.client import Client
+
+    return Client()
+
+
+def _openapi_client(config):
+    from alibabacloud_eiam20211201.client import Client
+
+    class TokenApiClient(Client):
+        def do_request(self, params, request, runtime):
+            return call_with_error_metadata(super().do_request, params, request, runtime)
+
+    return TokenApiClient(config)
+
+
+CredentialClient = _credential_client
+Client = _openapi_client
+
+
+def _request_id(data, headers):
+    headers = {key.lower(): value for key, value in headers.items()} if isinstance(headers, Mapping) else {}
+    for value in (
+        data.get("RequestId"), data.get("requestId"), data.get("request_id"), data.get("requestid"),
+        data.get("RequestID"),
+        headers.get("x-acs-request-id"), headers.get("x-acs-requestid"),
+        headers.get("x-request-id"), headers.get("request-id"),
+    ):
+        if value and value != "None" and sanitize_diagnostic(value) == value:
+            return value
+    return None
+
+
+def _public_error(error: Exception, response=None) -> ClientException | ServerException | CredentialException:
+    inner = getattr(error, "inner_exception", None)
+    if isinstance(inner, Exception):
+        error = inner
+    data = getattr(error, "data", None)
+    data = data if isinstance(data, Mapping) else {}
+    status = next((value for value in (
+        getattr(error, "status_code", None), getattr(error, "statusCode", None),
+        data.get("statusCode"), getattr(response, "status_code", None),
+    ) if type(value) is int and 100 <= value <= 599), None)
+    raw_code = (data.get("Code") or data.get("code") or data.get("error")
+                or getattr(error, "error_code", None) or getattr(error, "code", None))
+    code = sanitize_diagnostic(str(raw_code) if isinstance(raw_code, str) or type(raw_code) is int else raw_code)
+    if code == "None":
+        code = None
+    trace_id = (
+        _request_id(data, getattr(error, "headers", None))
+        or _request_id({"request_id": getattr(error, "request_id", None)}, getattr(response, "headers", None))
+        or _request_id({"request_id": getattr(getattr(response, "body", None), "request_id", None)}, None)
+    )
+    # Tea's string representation includes the entire response.
+    detail = (data.get("Message") or data.get("message") or data.get("error_description")
+              or getattr(error, "error_message", None) or getattr(error, "message", None))
+    if type(error) in (Exception, RuntimeError, ValueError) and not detail and error.args:
+        detail = error.args[0]
+    message = sanitize_diagnostic(detail)
+    message = message.strip()[:1024] if message else "Alibaba Cloud token request failed"
+    if status is not None and 400 <= status < 600:
+        category = ClientException if status < 500 else ServerException
+        return category(code or f"HTTP_{status}", message, trace_id, status_code=status)
+    failure = CredentialException(code or "PluginRequestFailed", message, request_id=trace_id)
+    failure.status_code = status
+    return failure
 
 
 class AlibabaCloudPluginCredentialProvider(PluginCredentialProvider):
     def get_idaas_credential(self, scope: str) -> IDaaSTokenResponse:
+        started = time.time()
         audience_scope = self._convert_scope(scope)
-        credential = CredentialClient()
-        config = Config()
-        config.endpoint = self._process_openapi_endpoint(None)
-        config.credential = credential
+        identity = IDaaSCredentialProviderFactory.get_client_config()
 
+        response = None
         try:
-            client = Client(config)
+            from alibabacloud_tea_openapi.models import Config
+
+            config = Config()
+            config.endpoint = self._process_openapi_endpoint(identity.openapi_endpoint)
+            http_config = identity.http_configuration
+            component = UserAgentConfig.component(
+                "idaas-python-core-alibabacloud-authentication-plugin",
+                "cloud-idaas-core-alibabacloud-authentication-plugin",
+            )
+            # Tea appends this fragment to its official UA.
+            config.user_agent = UserAgentConfig.get_user_agent_message(http_config, components=(component,))
+            config.connect_timeout = http_config.connect_timeout
+            config.read_timeout = http_config.read_timeout
             request = GenerateOauthTokenRequest()
-            request.instance_id = IDaaSCredentialProviderFactory.get_idaas_instance_id()
-            request.application_id = IDaaSCredentialProviderFactory.get_client_id()
+            request.instance_id = identity.idaas_instance_id
+            request.application_id = identity.client_id
             request.audience = audience_scope.audience
             request.scope_values = audience_scope.scope_values
 
-            response: GenerateOauthTokenResponse = client.generate_oauth_token(request)
-            token_response = response.body.token_response
-            return self._convert_idaas_token_response(token_response)
-        except TeaException as e:
-            status_code = e.status_code
-            code = e.code
-            message = e.message
-            request_id = e.data.get("RequestId") if e.data else None
-
-            if status_code and 400 <= status_code < 500:
-                logger.error("Client Error: code=%s, message=%s, request_id=%s", code, message, request_id)
-                raise ClientException(code, message, request_id) from e
-            elif status_code and status_code >= 500:
-                logger.error("Server Error: code=%s, message=%s, request_id=%s", code, message, request_id)
-                raise ServerException(code, message, request_id) from e
-            else:
-                logger.error("Error Message: %s", message)
-                raise e
-        except Exception as e:
-            logger.error("Error Message: %s", str(e))
-            raise CredentialException(error_message=str(e), cause=e) from e
+            with _without_credential_wire_debug():
+                config.credential = CredentialClient()
+                client = Client(config)
+                response = client.generate_oauth_token(request)
+            body = response.body
+            token_response = getattr(body, "token_response", None)
+            if token_response is None:
+                raise CredentialException("InvalidCredentialResponse", "Alibaba Cloud returned no token response")
+            return self._convert_idaas_token_response(token_response).validate(started)
+        except Exception as error:
+            failure = _public_error(error, response)
+        raise failure
 
     def _process_openapi_endpoint(self, open_api_endpoint: str | None) -> str | None:
-        """
-        Get and process the OpenAPI Endpoint.
-
-        Prioritize the provided endpoint, otherwise retrieve from factory method.
-        Remove http:// or https:// prefix from the endpoint.
-
-        Args:
-            open_api_endpoint: Optional OpenAPI endpoint string
-
-        Returns:
-            Processed endpoint string, or None
-        """
-        real_endpoint = (
-            open_api_endpoint if open_api_endpoint else IDaaSCredentialProviderFactory.get_openapi_endpoint()
-        )
+        """Strip any HTTP scheme before passing the host to the HTTPS client."""
+        real_endpoint = open_api_endpoint
 
         if not real_endpoint or not real_endpoint.strip():
             return real_endpoint
@@ -91,34 +165,11 @@ class AlibabaCloudPluginCredentialProvider(PluginCredentialProvider):
         return real_endpoint
 
     def _convert_scope(self, scopes: str) -> AudienceScope:
+        ScopeUtil.validate_scope(scopes)
         scope_list = ScopeUtil.split_scope(scopes)
-        audiences = set()
-        scope_values = set()
-
-        for scope in scope_list:
-            if not ScopeUtil.is_valid_scope(scope):
-                raise ConfigException(
-                    ErrorCode.INVALID_SCOPE,
-                    f"Invalid scope: {scope}",
-                )
-            scope_split = scope.split("|")
-            if len(scope_split) != 2:
-                raise ConfigException(
-                    ErrorCode.INVALID_SCOPE,
-                    f"Invalid scope format: {scope}, expected 'audience|scope_value'",
-                )
-            audiences.add(scope_split[0])
-            scope_values.add(scope_split[1])
-
-        if len(audiences) > 1:
-            raise ConfigException(
-                ErrorCode.MULTIPLE_AUDIENCE_NOT_SUPPORTED,
-                "Multiple Audience is not supported",
-            )
-
         audience_scope = AudienceScope()
-        audience_scope.audience = next(iter(audiences))
-        audience_scope.scope_values = list(scope_values)
+        audience_scope.audience = scope_list[0].split("|", 1)[0]
+        audience_scope.scope_values = sorted({scope.split("|", 1)[1] for scope in scope_list})
         return audience_scope
 
     def _convert_idaas_token_response(self, token_response) -> IDaaSTokenResponse:
@@ -126,4 +177,7 @@ class AlibabaCloudPluginCredentialProvider(PluginCredentialProvider):
         idaas_token_response.access_token = token_response.access_token
         idaas_token_response.expires_in = token_response.expires_in
         idaas_token_response.expires_at = token_response.expires_at
+        idaas_token_response.token_type = token_response.token_type
+        idaas_token_response.issued_token_type = getattr(token_response, "issued_token_type", None)
+        idaas_token_response.scope = getattr(token_response, "scope", None)
         return idaas_token_response

@@ -18,7 +18,7 @@ Authentication plugin for IDaaS (Identity as a Service) core SDK, providing Alib
 
 - Python >= 3.9
 - Dependencies:
-  - cloud-idaas-core >= 0.0.2b0
+  - cloud-idaas-core >= 0.0.7b0
   - alibabacloud_eiam20211201 >= 2.13.2
 
 ## Installation
@@ -31,15 +31,15 @@ pip install cloud-idaas-core-alibabacloud-authentication-plugin
 
 ### 1. Configuration File
 
-Create a configuration file `~/.cloud_idaas/client_config.json`:
+Configure the [Alibaba Cloud Credentials SDK](https://github.com/aliyun/credentials-python) default credential chain with an identity allowed to call EIAM `GenerateOauthToken`.
+
+Create `~/.cloud_idaas/client-config.json` and replace the sample application, region, and permission with your configuration.
 
 ```json
 {
     "idaasInstanceId": "your-idaas-instance-id",
     "clientId": "your-client-id",
-    "issuer": "your-idaas-issuer-url",
-    "tokenEndpoint": "your-idaas-token-endpoint",
-    "scope": "your-requested-scope",
+    "scope": "api.example.com|read:file",
     "openApiEndpoint": "eiam.[region_id].aliyuncs.com",
     "authnConfiguration": {
         "identityType": "CLIENT",
@@ -62,64 +62,30 @@ credential_provider = IDaaSCredentialProviderFactory.get_idaas_credential_provid
 
 # Get access token
 access_token = credential_provider.get_bearer_token()
-print(f"Access Token: {access_token}")
+print(f"Access token obtained {bool(access_token)}")
 ```
 
 ## Configuration Details
 
-### Complete Configuration Example
+| Field | Required | Description |
+| --- | --- | --- |
+| `idaasInstanceId` | Yes | IDaaS instance ID. |
+| `clientId` | Yes | IDaaS application ID. |
+| `scope` | Yes | Use `audience\|scope`. Separate multiple permissions for the same audience with spaces. |
+| `openApiEndpoint` | Yes | Alibaba Cloud EIAM OpenAPI hostname. |
+| `authnConfiguration` | Yes | Use the `CLIENT` identity and `PLUGIN` method. The plugin name is `alibabacloudPluginCredentialProvider`. |
+| `httpConfiguration` | No | `connectTimeout` and `readTimeout` are in milliseconds and default to 5000 and 10000. |
 
-```json
-{
-    "idaasInstanceId": "idaas_xxx",
-    "clientId": "app_xxx",
-    "issuer": "https://xxx/api/v2/iauths_system/oauth2",
-    "tokenEndpoint": "https://xxx/api/v2/iauths_system/oauth2/token",
-    "scope": "api.example.com|read:file",
-    "openApiEndpoint": "eiam.[region_id].aliyuncs.com",
-    "authnConfiguration": {
-        "identityType": "CLIENT",
-        "authnMethod": "PLUGIN",
-        "pluginName": "alibabacloudPluginCredentialProvider"
-    },
-    "httpConfiguration": {
-        "connectTimeout": 5000,
-        "readTimeout": 10000
-    }
-}
-```
-
-### Configuration Items
-
-| Configuration Item | Type | Required | Description |
-|-------------------|------|----------|-------------|
-| idaasInstanceId | string | Yes | IDaaS instance ID |
-| clientId | string | Yes | Client ID for authentication |
-| issuer | string | Yes | OAuth2 issuer URL |
-| tokenEndpoint | string | Yes | OAuth2 token endpoint URL |
-| scope | string | No | Requested scope  |
-| openApiEndpoint | string | Yes | Alibaba Cloud EIAM OpenAPI endpoint |
-| authnConfiguration | object | Yes | Authentication configuration |
-| httpConfiguration | object | No | HTTP client configuration |
-
-### Plugin Configuration
-
-To use this plugin, set the `authnMethod` to `PLUGIN` and specify the plugin name:
-
-```json
-{
-    "authnConfiguration": {
-        "identityType": "CLIENT",
-        "authnMethod": "PLUGIN",
-        "pluginName": "alibabacloudPluginCredentialProvider"
-    }
-}
-```
+`PLUGIN` obtains the token through EIAM OpenAPI. You can omit `issuer` and `tokenEndpoint`. For troubleshooting, record the available `error_code`, `request_id`, and `status_code` from the exception.
 
 ## Support and Feedback
 
 - **Email**: cloudidaas@list.alibaba-inc.com
 - **Issues**: Please submit an Issue for questions or suggestions
+
+## Maintainers
+
+See [Releasing](RELEASING.md) for the GitHub and PyPI release steps.
 
 ## License
 

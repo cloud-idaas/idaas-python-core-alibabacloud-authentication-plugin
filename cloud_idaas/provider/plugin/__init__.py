@@ -7,10 +7,10 @@ from cloud_idaas.provider.plugin.audience_scope import AudienceScope
 from importlib import metadata  # isort: skip
 
 try:
-    __version__ = metadata.version(__package__)
-except metadata.PackageNotFoundError:
+    __version__ = metadata.version("cloud-idaas-core-alibabacloud-authentication-plugin")
+except Exception:
     # Case where package metadata is not available.
-    __version__ = ""
+    __version__ = "unknown"
 del metadata  # avoids polluting the results of dir(__package__)
 
 __author__ = "AlibabaCloud IDaaS Team"

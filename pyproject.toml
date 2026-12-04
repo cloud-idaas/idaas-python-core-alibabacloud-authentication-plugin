@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cloud-idaas-core-alibabacloud-authentication-plugin"
-version = "0.0.1b1"
+version = "0.0.2b0"
 description = "Authentication plugin for IDaaS (Identity as a Service) core sdk"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -28,7 +28,7 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 dependencies = [
-    "cloud-idaas-core>=0.0.2b0",
+    "cloud-idaas-core>=0.0.7b0",
     "alibabacloud_eiam20211201>=2.13.2",
 ]
 
@@ -43,8 +43,8 @@ dev = [
     "build>=0.7.0",
 ]
 
-[tool.setuptools]
-packages = ["cloud_idaas.provider"]
+[tool.setuptools.packages.find]
+include = ["cloud_idaas.provider*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

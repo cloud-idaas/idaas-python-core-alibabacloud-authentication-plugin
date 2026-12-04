@@ -5,6 +5,9 @@ ENV/
 .venv/
 .qoder/
 
+# Library requirements are declared in pyproject.toml; resolve local environments explicitly.
+uv.lock
+
 # Python
 __pycache__/
 *.py[cod]
