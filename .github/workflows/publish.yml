@@ -13,8 +13,11 @@ jobs:
   test:
     uses: ./.github/workflows/test.yml
 
+  quality:
+    uses: ./.github/workflows/quality.yml
+
   release-build:
-    needs: test
+    needs: [test, quality]
     runs-on: ubuntu-24.04
 
     steps:

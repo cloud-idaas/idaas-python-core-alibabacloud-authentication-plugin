@@ -3,7 +3,12 @@
 from collections.abc import Mapping
 from types import FunctionType
 
+from requests import exceptions as requests_errors
+from urllib3 import exceptions as urllib3_errors
+from urllib3.util import parse_url
+
 from cloud_idaas.core import CredentialException
+from cloud_idaas.core.constants import ErrorCode
 
 
 class _ResponseError(CredentialException):
@@ -30,15 +35,33 @@ class _ResponseError(CredentialException):
         super().__init__(code, message, request_id=request_id)
 
 
-class _NoRedirectSession:
-    """Send through the vendor pool without replaying authenticated requests."""
-
-    def __init__(self, session):
-        self._session = session
-
-    def send(self, request, **options):
-        options["allow_redirects"] = False
-        return self._session.send(request, **options)
+def _classify_transport_error(error):
+    if isinstance(error, requests_errors.ConnectTimeout):
+        return ErrorCode.CONNECT_TIME_OUT, "Connection to Alibaba Cloud EIAM timed out"
+    if isinstance(error, requests_errors.ReadTimeout):
+        return ErrorCode.READ_TIME_OUT, "Reading the Alibaba Cloud EIAM response timed out"
+    if isinstance(error, requests_errors.SSLError):
+        return ErrorCode.TLS_ERROR, "TLS validation or handshake with Alibaba Cloud EIAM failed"
+    if isinstance(error, requests_errors.ProxyError):
+        reason = error.args[0] if error.args else None
+        if isinstance(reason, urllib3_errors.MaxRetryError):
+            reason = reason.reason
+        if isinstance(reason, urllib3_errors.ProxyError) and isinstance(
+            reason.original_error, urllib3_errors.ConnectTimeoutError
+        ) and not isinstance(reason.original_error, urllib3_errors.NewConnectionError):
+            return ErrorCode.PROXY_CONNECT_ERROR, "Connection to the Alibaba Cloud EIAM proxy timed out"
+        return ErrorCode.PROXY_ERROR, "Connection through the Alibaba Cloud EIAM proxy failed"
+    if isinstance(error, requests_errors.ConnectionError):
+        reason = error.args[0] if error.args else None
+        if isinstance(reason, urllib3_errors.MaxRetryError):
+            reason = reason.reason
+        if isinstance(reason, urllib3_errors.NameResolutionError):
+            return ErrorCode.DNS_RESOLUTION_ERROR, "DNS resolution for Alibaba Cloud EIAM failed"
+        if isinstance(reason, urllib3_errors.NewConnectionError):
+            if isinstance(reason.__cause__, ConnectionRefusedError):
+                return ErrorCode.CONNECTION_REFUSED, "Connection to Alibaba Cloud EIAM was refused"
+            return ErrorCode.CONNECT_ERROR, "Connection to Alibaba Cloud EIAM failed"
+    return "PluginRequestFailed", "Alibaba Cloud token request failed"
 
 
 def _with_core(function, core):
@@ -48,17 +71,42 @@ def _with_core(function, core):
     )
 
 
-def call_with_error_metadata(method, *args):
+def call_with_error_metadata(method, *args, https_proxy=None):
     """Run the vendor method with a request-local view of its transport."""
+    if https_proxy:
+        try:
+            proxy = parse_url(https_proxy)
+        except urllib3_errors.LocationParseError:
+            proxy = None
+        if proxy is None or proxy.scheme not in ("http", "https") or not proxy.host:
+            raise CredentialException("InvalidProxyConfiguration", "Invalid Alibaba Cloud EIAM HTTPS proxy")
+
     function = method.__func__
     vendor_core = function.__globals__["DaraCore"]
     response_status = None
     response_headers = None
+    transport_error = None
+
+    class RequestSession:
+        def __init__(self, session):
+            self._session = session
+
+        def send(self, request, **options):
+            nonlocal transport_error
+            # Replace Darabonba's proxy selection at send time. An empty dict
+            # keeps requests.Session.send from consulting proxy environment variables.
+            options["proxies"] = {"https": https_proxy} if https_proxy else {}
+            options["allow_redirects"] = False
+            try:
+                return self._session.send(request, **options)
+            except requests_errors.RequestException as error:
+                transport_error = _classify_transport_error(error)
+                raise
 
     class RequestCore(vendor_core):
         @staticmethod
         def _get_session(*args, **kwargs):
-            return _NoRedirectSession(vendor_core._get_session(*args, **kwargs))
+            return RequestSession(vendor_core._get_session(*args, **kwargs))
 
     dispatch = vendor_core.do_action
     if isinstance(dispatch, FunctionType) and dispatch.__globals__.get("DaraCore") is vendor_core:
@@ -67,8 +115,9 @@ def call_with_error_metadata(method, *args):
     class ResponseAwareCore(vendor_core):
         @staticmethod
         def do_action(request, runtime):
-            nonlocal response_status, response_headers
+            nonlocal response_status, response_headers, transport_error
             response_status = response_headers = None
+            transport_error = None
             # A false value would make Darabonba fall back to its DEBUG environment setting.
             response = dispatch(request, {**(runtime or {}), "debug": "off"})
             response_status = response.status_code
@@ -81,9 +130,13 @@ def call_with_error_metadata(method, *args):
     try:
         response = invoke(method.__self__, *args)
     except Exception as error:
-        if response_status is None or not 200 <= response_status < 600:
+        if response_status is not None and 200 <= response_status < 600:
+            failure = _ResponseError(response_status, response_headers, error)
+        elif transport_error is not None:
+            code, message = transport_error
+            failure = CredentialException(str(code), message)
+        else:
             raise
-        failure = _ResponseError(response_status, response_headers, error)
     else:
         if response_status is not None and 300 <= response_status < 400:
             raise _ResponseError(response_status, response_headers)

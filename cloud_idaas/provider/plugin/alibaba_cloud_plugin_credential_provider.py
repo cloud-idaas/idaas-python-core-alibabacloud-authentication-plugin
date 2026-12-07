@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -20,6 +21,7 @@ from cloud_idaas.core import (
     ServerException,
 )
 from cloud_idaas.core.config import UserAgentConfig
+from cloud_idaas.core.http.default_http_client import HttpClientFactory
 from cloud_idaas.core.util import sanitize_diagnostic
 from cloud_idaas.provider.plugin.audience_scope import AudienceScope
 
@@ -53,7 +55,9 @@ def _openapi_client(config):
 
     class TokenApiClient(Client):
         def do_request(self, params, request, runtime):
-            return call_with_error_metadata(super().do_request, params, request, runtime)
+            return call_with_error_metadata(
+                super().do_request, params, request, runtime, https_proxy=config.https_proxy,
+            )
 
     return TokenApiClient(config)
 
@@ -62,16 +66,43 @@ CredentialClient = _credential_client
 Client = _openapi_client
 
 
+def _identifier(value):
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value) and sanitize_diagnostic(value) == value:
+        return value
+    return None
+
+
+def _status_code(error, response):
+    data = getattr(error, "data", None)
+    data = data if isinstance(data, Mapping) else {}
+    for value in (
+        getattr(error, "status_code", None),
+        getattr(error, "statusCode", None),
+        data.get("statusCode"),
+        getattr(response, "status_code", None),
+    ):
+        if isinstance(value, str) and re.fullmatch(r"[1-5][0-9]{2}", value):
+            return int(value)
+        if type(value) is int and 100 <= value <= 599:
+            return value
+    return None
+
+
 def _request_id(data, headers):
     headers = {key.lower(): value for key, value in headers.items()} if isinstance(headers, Mapping) else {}
     for value in (
-        data.get("RequestId"), data.get("requestId"), data.get("request_id"), data.get("requestid"),
+        data.get("RequestId"),
+        data.get("requestId"),
+        data.get("request_id"),
+        data.get("requestid"),
         data.get("RequestID"),
-        headers.get("x-acs-request-id"), headers.get("x-acs-requestid"),
-        headers.get("x-request-id"), headers.get("request-id"),
+        headers.get("x-acs-request-id"),
+        headers.get("x-acs-requestid"),
+        headers.get("x-request-id"),
+        headers.get("request-id"),
     ):
-        if value and value != "None" and sanitize_diagnostic(value) == value:
-            return value
+        if value != "None" and (safe := _identifier(value)) is not None:
+            return safe
     return None
 
 
@@ -81,25 +112,33 @@ def _public_error(error: Exception, response=None) -> ClientException | ServerEx
         error = inner
     data = getattr(error, "data", None)
     data = data if isinstance(data, Mapping) else {}
-    status = next((value for value in (
-        getattr(error, "status_code", None), getattr(error, "statusCode", None),
-        data.get("statusCode"), getattr(response, "status_code", None),
-    ) if type(value) is int and 100 <= value <= 599), None)
-    raw_code = (data.get("Code") or data.get("code") or data.get("error")
-                or getattr(error, "error_code", None) or getattr(error, "code", None))
-    code = sanitize_diagnostic(str(raw_code) if isinstance(raw_code, str) or type(raw_code) is int else raw_code)
+    status = _status_code(error, response)
+    raw_code = (
+        data.get("Code")
+        or data.get("code")
+        or data.get("error")
+        or getattr(error, "error_code", None)
+        or getattr(error, "code", None)
+    )
+    code = _identifier(str(raw_code) if type(raw_code) is int else raw_code)
     if code == "None":
         code = None
     trace_id = (
         _request_id(data, getattr(error, "headers", None))
-        or _request_id({"request_id": getattr(error, "request_id", None)}, getattr(response, "headers", None))
+        or _request_id(
+            {name: getattr(error, name, None) for name in ("RequestId", "requestId", "request_id")},
+            getattr(response, "headers", None),
+        )
         or _request_id({"request_id": getattr(getattr(response, "body", None), "request_id", None)}, None)
     )
     # Tea's string representation includes the entire response.
-    detail = (data.get("Message") or data.get("message") or data.get("error_description")
-              or getattr(error, "error_message", None) or getattr(error, "message", None))
-    if type(error) in (Exception, RuntimeError, ValueError) and not detail and error.args:
-        detail = error.args[0]
+    detail = (
+        data.get("Message")
+        or data.get("message")
+        or data.get("error_description")
+        or getattr(error, "error_message", None)
+        or getattr(error, "message", None)
+    )
     message = sanitize_diagnostic(detail)
     message = message.strip()[:1024] if message else "Alibaba Cloud token request failed"
     if status is not None and 400 <= status < 600:
@@ -131,6 +170,12 @@ class AlibabaCloudPluginCredentialProvider(PluginCredentialProvider):
             config.user_agent = UserAgentConfig.get_user_agent_message(http_config, components=(component,))
             config.connect_timeout = http_config.connect_timeout
             config.read_timeout = http_config.read_timeout
+            # An explicit false forces direct EIAM connections. An omitted
+            # flag lets the plugin inherit the resolved Core proxy settings.
+            if http_config.use_https_proxy is not False:
+                proxy_config = HttpClientFactory.get_proxy_configuration()
+                if proxy_config is not None and proxy_config.use_https_proxy:
+                    config.https_proxy = proxy_config.https_proxy
             request = GenerateOauthTokenRequest()
             request.instance_id = identity.idaas_instance_id
             request.application_id = identity.client_id
@@ -178,6 +223,6 @@ class AlibabaCloudPluginCredentialProvider(PluginCredentialProvider):
         idaas_token_response.expires_in = token_response.expires_in
         idaas_token_response.expires_at = token_response.expires_at
         idaas_token_response.token_type = token_response.token_type
-        idaas_token_response.issued_token_type = getattr(token_response, "issued_token_type", None)
+        idaas_token_response.issued_token_type = token_response.issued_token_type
         idaas_token_response.scope = getattr(token_response, "scope", None)
         return idaas_token_response

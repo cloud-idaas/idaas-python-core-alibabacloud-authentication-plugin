@@ -3,15 +3,18 @@
 import io
 import json
 import os
+import socket
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from darabonba.core import DaraCore
+from requests import exceptions as requests_errors
 from Tea.core import TeaCore
+from urllib3 import exceptions as urllib3_errors
 
-from cloud_idaas.core import ConfigException, CredentialException, IDaaSClientConfig, ServerException
+from cloud_idaas.core import CacheException, ConfigException, CredentialException, IDaaSClientConfig, ServerException
 from cloud_idaas.core import IDaaSCredentialProviderFactory as Factory
 from cloud_idaas.core.config import UserAgentConfig
 from cloud_idaas.provider.plugin import AlibabaCloudPluginCredentialProvider
@@ -33,7 +36,12 @@ def signing_credential(monkeypatch):
 
 
 @pytest.fixture
-def wire(monkeypatch, signing_credential):
+def token_response_extensions():
+    return {}
+
+
+@pytest.fixture
+def wire(monkeypatch, signing_credential, token_response_extensions):
     Factory.reset()
     requests = []
 
@@ -49,6 +57,7 @@ def wire(monkeypatch, signing_credential):
                             "AccessToken": "offline-access",
                             "ExpiresIn": 100,
                             "TokenType": "bearer",
+                            **token_response_extensions,
                         }
                     }
                 ).encode()
@@ -71,6 +80,111 @@ def config(**http):
             "httpConfiguration": http,
         }
     )
+
+
+@pytest.fixture
+def vendor_session(monkeypatch, signing_credential):
+    Factory.reset()
+    session = Mock()
+    session.send.return_value = SimpleNamespace(
+        status_code=200,
+        reason="OK",
+        headers={"Content-Type": "application/json"},
+        content=b'{"TokenResponse":{"AccessToken":"offline-access","ExpiresIn":100,"TokenType":"bearer"}}',
+    )
+    monkeypatch.setattr(DaraCore, "_get_session", Mock(return_value=session))
+    yield session
+    Factory.reset()
+
+
+@pytest.mark.parametrize(
+    ("http", "use_env", "environment_proxy", "expected_proxies"),
+    [
+        ({"useHttpsProxy": True, "httpsProxy": "http://explicit.invalid:8888"}, None, None,
+         {"https": "http://explicit.invalid:8888"}),
+        ({"useHttpsProxy": True, "httpsProxy": "http://explicit.invalid:8888"}, "true", "http://env.invalid:8888",
+         {"https": "http://explicit.invalid:8888"}),
+        ({"useHttpsProxy": False}, "true", "http://env.invalid:8888", {}),
+        ({"useHttpsProxy": False, "httpsProxy": "http://explicit.invalid:8888"}, "true", "http://env.invalid:8888", {}),
+        ({}, None, "http://env.invalid:8888", {}),
+        ({}, "true", "http://env.invalid:8888", {"https": "http://env.invalid:8888"}),
+    ],
+)
+def test_eiam_proxy_route_survives_factory_warmup_and_refresh(
+    vendor_session, monkeypatch, http, use_env, environment_proxy, expected_proxies,
+):
+    for key in ("HTTPS_PROXY", "https_proxy", "IDAAS_USE_HTTPS_PROXY", "idaas_use_https_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    if use_env:
+        monkeypatch.setenv("IDAAS_USE_HTTPS_PROXY", use_env)
+    if environment_proxy:
+        monkeypatch.setenv("HTTPS_PROXY", environment_proxy)
+
+    Factory.init_with_config(config(**http))
+    provider = Factory.get_idaas_credential_provider()
+    assert vendor_session.send.call_count == 1
+    monkeypatch.setenv("HTTPS_PROXY", "http://changed.invalid:8888")
+    provider.get_cached_result_supplier()._cached_value = None
+    assert provider.get_credential().token_type == "Bearer"
+
+    assert vendor_session.send.call_count == 2
+    for call in vendor_session.send.call_args_list:
+        assert call.kwargs["proxies"] == expected_proxies
+        assert call.kwargs["allow_redirects"] is False
+        assert call.kwargs["verify"] is True
+
+
+@pytest.mark.parametrize("proxy", ["socks5://invalid.example", "http://[invalid"])
+def test_eiam_invalid_proxy_fails_without_using_vendor_session(vendor_session, proxy):
+    with pytest.raises(CacheException) as caught:
+        Factory.init_with_config(config(useHttpsProxy=True, httpsProxy=proxy))
+    assert caught.value.cause.error_code == "InvalidProxyConfiguration"
+    vendor_session.send.assert_not_called()
+
+
+def refused_connection():
+    reason = urllib3_errors.NewConnectionError(None, "offline-diagnostic")
+    reason.__cause__ = ConnectionRefusedError("offline-diagnostic")
+    return reason
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (requests_errors.ConnectTimeout("offline-diagnostic"), "ConnectTimeOut"),
+        (requests_errors.ReadTimeout("offline-diagnostic"), "ReadTimeOut"),
+        (requests_errors.SSLError("offline-diagnostic"), "TlsError"),
+        (requests_errors.ProxyError("offline-diagnostic"), "ProxyError"),
+        (requests_errors.ProxyError(urllib3_errors.MaxRetryError(
+            None, "/", urllib3_errors.ProxyError("offline-diagnostic", urllib3_errors.ConnectTimeoutError())
+        )), "ProxyConnectError"),
+        (requests_errors.ConnectionError(urllib3_errors.MaxRetryError(
+            None, "/", urllib3_errors.NameResolutionError("offline.invalid", None, socket.gaierror())
+        )), "DnsResolutionError"),
+        (
+            requests_errors.ConnectionError(urllib3_errors.NewConnectionError(None, "offline-diagnostic")),
+            "ConnectError",
+        ),
+        (requests_errors.ConnectionError(refused_connection()), "ConnectionRefused"),
+        (requests_errors.ConnectionError("offline-diagnostic"), "PluginRequestFailed"),
+    ],
+)
+def test_eiam_transport_errors_keep_safe_codes_on_public_paths(vendor_session, monkeypatch, caplog, error, code):
+    vendor_session.send.side_effect = error
+    with pytest.raises(CacheException) as wrapped:
+        Factory.init_with_config(config())
+    monkeypatch.setattr(Factory, "get_client_config", lambda: config())
+    with pytest.raises(CredentialException) as direct:
+        AlibabaCloudPluginCredentialProvider().get_idaas_credential("api|read")
+
+    assert vendor_session.send.call_count == 2
+    for failure in (wrapped.value.cause, direct.value):
+        assert isinstance(failure, CredentialException)
+        assert failure.error_code == code
+        assert failure.status_code is None and failure.request_id is None
+        assert failure.cause is failure.__cause__ is failure.__context__ is None
+        assert "offline-diagnostic" not in str(failure)
+    assert "offline-diagnostic" not in caplog.text
 
 
 def test_real_plugin_request_preserves_official_ua_and_adds_real_component_versions(wire):
@@ -195,11 +309,22 @@ def test_plugin_identity_snapshot_does_not_expose_mutable_factory_state(wire):
     assert Factory.get_http_config().user_agent_hostname is None
 
 
-def test_official_token_model_with_optional_issued_token_type_omitted(wire):
+@pytest.mark.parametrize(
+    ("token_response_extensions", "issued_token_type"),
+    [
+        ({}, None),
+        (
+            {"IssuedTokenType": "urn:ietf:params:oauth:token-type:access_token"},
+            "urn:ietf:params:oauth:token-type:access_token",
+        ),
+    ],
+)
+def test_official_token_model_preserves_optional_issued_token_type(wire, token_response_extensions, issued_token_type):
     Factory.init_with_config(config())
     credential = Factory.get_idaas_credential_provider().get_credential()
     assert credential.token_type == "Bearer"
     assert credential.access_token == "offline-access"
+    assert credential.issued_token_type == issued_token_type
 
 
 @pytest.mark.parametrize(
