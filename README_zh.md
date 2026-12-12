@@ -18,7 +18,7 @@ IDaaS (Identity as a Service) 核心 SDK 的认证插件，为机器对机器认
 
 - Python >= 3.9
 - 依赖项:
-  - cloud-idaas-core >= 0.0.8b0
+  - cloud-idaas-core >= 0.0.9b0
   - alibabacloud_eiam20211201 >= 2.17.3
 
 此版本配套 Core `0.0.9b0` 时，符合条件的 `Retry-After` 会作为内部重试信息传给 Core，由凭据刷新策略处理。

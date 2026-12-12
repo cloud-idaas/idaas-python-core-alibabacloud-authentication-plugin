@@ -2,9 +2,9 @@
 
 ## Unreleased (0.0.4b0)
 
-- Pass safe Retry-After information through EIAM errors to Core 0.0.9b0. Core 0.0.8b0 continues to use its existing error handling.
+- Pass safe Retry-After information through EIAM errors to Core 0.0.9b0.
 
-- Require cloud-idaas-core 0.0.8b0 or later.
+- Require Core 0.0.9b0 or later.
 - Require Alibaba Cloud EIAM SDK 2.17.3 or later to decode `IssuedTokenType` when present and preserve both OAuth token type fields.
 - Support Python 3.9 annotations and actual Tea/Dara HTTP status fields.
 - Preserve bounded service diagnostic identifiers and sanitized messages while detaching raw exception causes and contexts; discard arbitrary credential-chain exception text.
