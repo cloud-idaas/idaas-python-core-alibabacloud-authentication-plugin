@@ -231,6 +231,48 @@ def test_plugin_invalid_source_header_is_rejected_before_http(wire):
     assert not wire
 
 
+def test_retry_hint_survives_the_plugin_tea_and_core_error_boundaries(wire, monkeypatch):
+    from cloud_idaas.core import CacheException
+    _retry_hint = pytest.importorskip("cloud_idaas.core.http._retry_hint")
+
+    monkeypatch.setattr(_retry_hint.time, "monotonic", lambda: 100.0)
+
+    def unavailable(*args, **kwargs):
+        return SimpleNamespace(
+            status_code=503, headers={"Retry-After": "120"}, body=io.BytesIO(b"not a JSON response")
+        )
+
+    monkeypatch.setattr("alibabacloud_tea_openapi.client.DaraCore.do_action", unavailable)
+    with pytest.raises(CacheException) as caught:
+        Factory.init_with_config(config())
+    assert caught.value.status_code == 503
+    assert caught.value._retry_hint.not_before == 220
+
+
+def test_plugin_uses_unfolded_retry_headers_only_once(wire, monkeypatch):
+    from urllib3._collections import HTTPHeaderDict
+
+    from cloud_idaas.core import CacheException
+
+    retry_metadata = pytest.importorskip("cloud_idaas.core.http._retry_hint")
+    parse = Mock(wraps=retry_metadata.retry_hint)
+    monkeypatch.setattr(retry_metadata, "retry_hint", parse)
+    original_headers = HTTPHeaderDict([("Retry-After", "1"), ("Retry-After", "2")])
+    response = SimpleNamespace(
+        status_code=503,
+        headers=dict(original_headers),
+        body=io.BytesIO(b"not a JSON response"),
+        response=SimpleNamespace(raw=SimpleNamespace(headers=original_headers)),
+    )
+    monkeypatch.setattr("alibabacloud_tea_openapi.client.DaraCore.do_action", Mock(return_value=response))
+    with pytest.raises(CacheException) as caught:
+        Factory.init_with_config(config())
+    assert caught.value.status_code == 503
+    assert not hasattr(caught.value, "_retry_hint")
+    parse.assert_called_once_with(503, original_headers, "plugin")
+    assert parse.call_args.args[1] is original_headers
+
+
 @pytest.mark.parametrize("status", [401, 403, 500, 503, None])
 def test_plugin_error_keeps_category_status_and_code(wire, monkeypatch, status):
     from Tea.exceptions import TeaException

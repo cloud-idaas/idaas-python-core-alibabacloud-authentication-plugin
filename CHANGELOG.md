@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased (0.0.3b0)
+## Unreleased (0.0.4b0)
+
+- Pass safe Retry-After information through EIAM errors to Core 0.0.9b0. Core 0.0.8b0 continues to use its existing error handling.
 
 - Require cloud-idaas-core 0.0.8b0 or later.
 - Require Alibaba Cloud EIAM SDK 2.17.3 or later to decode `IssuedTokenType` when present and preserve both OAuth token type fields.

@@ -21,9 +21,11 @@ Authentication plugin for IDaaS (Identity as a Service) core SDK, providing Alib
   - cloud-idaas-core >= 0.0.8b0
   - alibabacloud_eiam20211201 >= 2.17.3
 
+With Core `0.0.9b0`, the plugin forwards eligible `Retry-After` hints as internal retry metadata for Core's credential refresh policy.
+
 ## Installation
 
-This guide applies to plugin version `0.0.3b0`. To install this source checkout, run the following command from the repository root.
+This guide applies to plugin version `0.0.4b0`. To install this source checkout, run the following command from the repository root.
 
 ```bash
 python -m pip install .

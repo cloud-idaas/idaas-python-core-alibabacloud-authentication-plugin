@@ -25,7 +25,7 @@ from cloud_idaas.core.http.default_http_client import HttpClientFactory
 from cloud_idaas.core.util import sanitize_diagnostic
 from cloud_idaas.provider.plugin.audience_scope import AudienceScope
 
-from ._tea_response import call_with_error_metadata
+from ._tea_response import _retry_metadata, call_with_error_metadata
 
 
 @contextmanager
@@ -107,6 +107,7 @@ def _request_id(data, headers):
 
 
 def _public_error(error: Exception, response=None) -> ClientException | ServerException | CredentialException:
+    original = error
     inner = getattr(error, "inner_exception", None)
     if isinstance(inner, Exception):
         error = inner
@@ -143,9 +144,17 @@ def _public_error(error: Exception, response=None) -> ClientException | ServerEx
     message = message.strip()[:1024] if message else "Alibaba Cloud token request failed"
     if status is not None and 400 <= status < 600:
         category = ClientException if status < 500 else ServerException
-        return category(code or f"HTTP_{status}", message, trace_id, status_code=status)
-    failure = CredentialException(code or "PluginRequestFailed", message, request_id=trace_id)
-    failure.status_code = status
+        failure = category(code or f"HTTP_{status}", message, trace_id, status_code=status)
+    else:
+        failure = CredentialException(code or "PluginRequestFailed", message, request_id=trace_id)
+        failure.status_code = status
+    if _retry_metadata is not None:
+        _retry_metadata.copy_retry_metadata(original, failure)
+        _retry_metadata.copy_retry_metadata(error, failure)
+        sampled = any(getattr(source, "_retry_hint_sampled", False) is True for source in (original, error))
+        if not sampled and getattr(failure, "_retry_hint", None) is None:
+            headers = getattr(error, "headers", None) or getattr(response, "headers", None)
+            _retry_metadata.attach_retry_hint(failure, _retry_metadata.retry_hint(status, headers, "plugin"))
     return failure
 
 

@@ -10,6 +10,14 @@ from urllib3.util import parse_url
 from cloud_idaas.core import CredentialException
 from cloud_idaas.core.constants import ErrorCode
 
+try:
+    import cloud_idaas.core.http._retry_hint as _retry_metadata
+except ModuleNotFoundError as error:
+    if error.name != "cloud_idaas.core.http._retry_hint":
+        raise
+    _retry_metadata = None
+
+
 
 class _ResponseError(CredentialException):
     def __init__(self, status, headers, error=None):
@@ -85,6 +93,7 @@ def call_with_error_metadata(method, *args, https_proxy=None):
     vendor_core = function.__globals__["DaraCore"]
     response_status = None
     response_headers = None
+    response_hint = None
     transport_error = None
 
     class RequestSession:
@@ -115,13 +124,21 @@ def call_with_error_metadata(method, *args, https_proxy=None):
     class ResponseAwareCore(vendor_core):
         @staticmethod
         def do_action(request, runtime):
-            nonlocal response_status, response_headers, transport_error
+            nonlocal response_status, response_headers, response_hint, transport_error
             response_status = response_headers = None
+            response_hint = None
             transport_error = None
             # A false value would make Darabonba fall back to its DEBUG environment setting.
             response = dispatch(request, {**(runtime or {}), "debug": "off"})
             response_status = response.status_code
             response_headers = response.headers
+            if _retry_metadata is not None:
+                raw = getattr(getattr(response, "response", None), "raw", None)
+                original_headers = getattr(raw, "headers", None)
+                response_hint = _retry_metadata.retry_hint(
+                    response_status, original_headers if isinstance(original_headers, Mapping) else response_headers,
+                    "plugin",
+                )
             return response
 
     # Tea has no per-client transport hook for these methods. Rebind only this
@@ -132,6 +149,9 @@ def call_with_error_metadata(method, *args, https_proxy=None):
     except Exception as error:
         if response_status is not None and 200 <= response_status < 600:
             failure = _ResponseError(response_status, response_headers, error)
+            if _retry_metadata is not None:
+                _retry_metadata.attach_retry_hint(failure, response_hint)
+                failure._retry_hint_sampled = True
         elif transport_error is not None:
             code, message = transport_error
             failure = CredentialException(str(code), message)
