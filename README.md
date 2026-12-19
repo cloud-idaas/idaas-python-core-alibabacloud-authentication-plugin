@@ -18,14 +18,26 @@ Authentication plugin for IDaaS (Identity as a Service) core SDK, providing Alib
 
 - Python >= 3.9
 - Dependencies:
-  - cloud-idaas-core >= 0.0.9b0
+  - cloud-idaas-core >= 0.0.10b0
   - alibabacloud_eiam20211201 >= 2.17.3
 
-With Core `0.0.9b0`, the plugin forwards eligible `Retry-After` hints as internal retry metadata for Core's credential refresh policy.
+## Upgrading to 0.0.5b0
+
+Use `cloud-idaas-core>=0.0.10b0`. A valid EIAM `error_code` such as `service_unavailable` may replace a fallback such as `HTTP_503`. Use `status_code` or the HTTP exception type (`ClientException` for 4xx, `ServerException` for 5xx) to check status. A POP 200 with top-level `code=401` and no token payload is treated as a 401 client error.
+
+Pass caught errors to `classify_error(exc)` from `cloud_idaas.core`. The result includes `kind`, `is_throttling`, `is_retryable` and the available `request_id` from the response body or headers such as `X-IDaaS-Request-Id`. A 400 `Throttling.User` is throttling.
+
+During `IDaaSCredentialProviderFactory.init()`, Core retries default-scope warmup only for throttling and transient failures, up to three retries. A valid `Retry-After` can extend a wait to 5 seconds. A larger hint stops retries. Allow for network time and backoff in startup probes. The plugin adds no retry loop. Ordinary renewal failures preserve eligible unexpired tokens. From the stale threshold, choose `failureMode=STRICT` to report a failed refresh or cooldown instead of using the default `LENIENT` fallback.
+
+### Tea OpenAPI compatibility
+
+The final EIAM request carries one `User-Agent`, unchanged from the value chosen before signing. A valid explicit request header takes precedence over `userAgent`, followed by the default starting with `idaas-python-core-alibabacloud-authentication-plugin/<version>`. Overrides must be printable ASCII and at most 512 bytes. Invalid values fall back safely. The transport adds no `AlibabaCloud` or `TeaDSL` wrapper and ignores `ALIBABA_CLOUD_USER_AGENT`. Each request preserves ACS3 signing without changing other clients or shared Core token requests.
+
+No dependency pin, downgrade or narrower version range is needed. Compatibility checks cover `alibabacloud-tea-openapi` 0.4.8 and 0.4.9 separately. The independent `latest` check in `idaas-sdk-integration-tests/harness/tea_latest.py` resolves the newest stable release installable for this Python runtime and dependency set on each run, records the imported version and repeats the same checks even when versions match.
 
 ## Installation
 
-This guide applies to plugin version `0.0.4b0`. To install this source checkout, run the following command from the repository root.
+This guide applies to plugin version `0.0.5b0`. To install this source checkout, run the following command from the repository root.
 
 ```bash
 python -m pip install .

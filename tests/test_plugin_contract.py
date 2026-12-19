@@ -100,10 +100,18 @@ def vendor_session(monkeypatch, signing_credential):
 @pytest.mark.parametrize(
     ("http", "use_env", "environment_proxy", "expected_proxies"),
     [
-        ({"useHttpsProxy": True, "httpsProxy": "http://explicit.invalid:8888"}, None, None,
-         {"https": "http://explicit.invalid:8888"}),
-        ({"useHttpsProxy": True, "httpsProxy": "http://explicit.invalid:8888"}, "true", "http://env.invalid:8888",
-         {"https": "http://explicit.invalid:8888"}),
+        (
+            {"useHttpsProxy": True, "httpsProxy": "http://explicit.invalid:8888"},
+            None,
+            None,
+            {"https": "http://explicit.invalid:8888"},
+        ),
+        (
+            {"useHttpsProxy": True, "httpsProxy": "http://explicit.invalid:8888"},
+            "true",
+            "http://env.invalid:8888",
+            {"https": "http://explicit.invalid:8888"},
+        ),
         ({"useHttpsProxy": False}, "true", "http://env.invalid:8888", {}),
         ({"useHttpsProxy": False, "httpsProxy": "http://explicit.invalid:8888"}, "true", "http://env.invalid:8888", {}),
         ({}, None, "http://env.invalid:8888", {}),
@@ -111,7 +119,12 @@ def vendor_session(monkeypatch, signing_credential):
     ],
 )
 def test_eiam_proxy_route_survives_factory_warmup_and_refresh(
-    vendor_session, monkeypatch, http, use_env, environment_proxy, expected_proxies,
+    vendor_session,
+    monkeypatch,
+    http,
+    use_env,
+    environment_proxy,
+    expected_proxies,
 ):
     for key in ("HTTPS_PROXY", "https_proxy", "IDAAS_USE_HTTPS_PROXY", "idaas_use_https_proxy"):
         monkeypatch.delenv(key, raising=False)
@@ -155,12 +168,22 @@ def refused_connection():
         (requests_errors.ReadTimeout("offline-diagnostic"), "ReadTimeOut"),
         (requests_errors.SSLError("offline-diagnostic"), "TlsError"),
         (requests_errors.ProxyError("offline-diagnostic"), "ProxyError"),
-        (requests_errors.ProxyError(urllib3_errors.MaxRetryError(
-            None, "/", urllib3_errors.ProxyError("offline-diagnostic", urllib3_errors.ConnectTimeoutError())
-        )), "ProxyConnectError"),
-        (requests_errors.ConnectionError(urllib3_errors.MaxRetryError(
-            None, "/", urllib3_errors.NameResolutionError("offline.invalid", None, socket.gaierror())
-        )), "DnsResolutionError"),
+        (
+            requests_errors.ProxyError(
+                urllib3_errors.MaxRetryError(
+                    None, "/", urllib3_errors.ProxyError("offline-diagnostic", urllib3_errors.ConnectTimeoutError())
+                )
+            ),
+            "ProxyConnectError",
+        ),
+        (
+            requests_errors.ConnectionError(
+                urllib3_errors.MaxRetryError(
+                    None, "/", urllib3_errors.NameResolutionError("offline.invalid", None, socket.gaierror())
+                )
+            ),
+            "DnsResolutionError",
+        ),
         (
             requests_errors.ConnectionError(urllib3_errors.NewConnectionError(None, "offline-diagnostic")),
             "ConnectError",
@@ -172,12 +195,14 @@ def refused_connection():
 def test_eiam_transport_errors_keep_safe_codes_on_public_paths(vendor_session, monkeypatch, caplog, error, code):
     vendor_session.send.side_effect = error
     with pytest.raises(CacheException) as wrapped:
-        Factory.init_with_config(config())
+        Factory.init_with_config(config(), sleeper=lambda _: None)
     monkeypatch.setattr(Factory, "get_client_config", lambda: config())
     with pytest.raises(CredentialException) as direct:
         AlibabaCloudPluginCredentialProvider().get_idaas_credential("api|read")
 
-    assert vendor_session.send.call_count == 2
+    # One direct call plus one or four attempts during factory warmup.
+    expected = 2 if code in ("TlsError", "ProxyError", "PluginRequestFailed") else 5
+    assert vendor_session.send.call_count == expected
     for failure in (wrapped.value.cause, direct.value):
         assert isinstance(failure, CredentialException)
         assert failure.error_code == code
@@ -187,19 +212,26 @@ def test_eiam_transport_errors_keep_safe_codes_on_public_paths(vendor_session, m
     assert "offline-diagnostic" not in caplog.text
 
 
-def test_real_plugin_request_preserves_official_ua_and_adds_real_component_versions(wire):
+def test_real_plugin_request_strips_official_ua_and_puts_plugin_first(wire):
     Factory.init_with_config(config(userAgentHostname="worker", userAgentApplicationName="app"))
     request, runtime = wire[0]
     headers = {key.lower(): value for key, value in request.headers.items()}
     value = headers["user-agent"]
-    assert value.startswith("AlibabaCloud")
-    for repository, distribution in (
-        ("idaas-python-core-sdk", "cloud-idaas-core"),
-        ("idaas-python-core-alibabacloud-authentication-plugin", "cloud-idaas-core-alibabacloud-authentication-plugin"),
-    ):
-        component = "/".join(UserAgentConfig.component(repository, distribution))
-        assert component.endswith("unknown") is False
-        assert value.count(component) == 1
+    plugin_component = "/".join(
+        UserAgentConfig.component(
+            "idaas-python-core-alibabacloud-authentication-plugin",
+            "cloud-idaas-core-alibabacloud-authentication-plugin",
+        )
+    )
+    core_component = "/".join(UserAgentConfig.component("idaas-python-core-sdk", "cloud-idaas-core"))
+    assert "AlibabaCloud" not in value
+    assert "TeaDSL" not in value
+    assert not plugin_component.endswith("unknown")
+    assert not core_component.endswith("unknown")
+    assert value.startswith(f"{plugin_component} {core_component} Python/")
+    assert "OS(" in value
+    assert value.count(plugin_component) == 1
+    assert value.count(core_component) == 1
     assert "hostname/worker" in value and "app/app" in value
     assert sum(key.lower() == "user-agent" for key in request.headers) == 1
     assert runtime["connectTimeout"] == 5000 and runtime["readTimeout"] == 10000
@@ -210,7 +242,9 @@ def test_real_plugin_request_preserves_official_ua_and_adds_real_component_versi
 def test_plugin_hostname_disable_and_existing_custom_ua_semantics(wire):
     Factory.init_with_config(config(userAgentHostnameEnabled=False, userAgentHostname="ignored", userAgent="custom/2"))
     value = wire[0][0].headers["user-agent"]
-    assert value.startswith("AlibabaCloud") and value.endswith("custom/2")
+    assert value == "custom/2"
+    assert "AlibabaCloud" not in value
+    assert "TeaDSL" not in value
     assert "hostname/" not in value
 
 
@@ -225,10 +259,13 @@ def test_plugin_missing_or_invalid_token_type_is_not_repaired():
         result.validate(time.time())
 
 
-def test_plugin_invalid_source_header_is_rejected_before_http(wire):
-    with pytest.raises(ConfigException):
-        Factory.init_with_config(config(userAgentHostname="bad\r\nX-Injected: value"))
-    assert not wire
+def test_plugin_invalid_source_header_is_sanitized_without_blocking(wire):
+    Factory.init_with_config(config(userAgentHostname="bad\r\nX-Injected: value"))
+    assert len(wire) == 1
+    value = wire[0][0].headers["user-agent"]
+    assert value.startswith("idaas-python-core-alibabacloud-authentication-plugin/")
+    assert "hostname/badX-Injected-value" in value
+    assert "\r" not in value and "\n" not in value
 
 
 def test_retry_hint_survives_the_plugin_tea_and_core_error_boundaries(wire, monkeypatch):
@@ -244,7 +281,7 @@ def test_retry_hint_survives_the_plugin_tea_and_core_error_boundaries(wire, monk
 
     monkeypatch.setattr("alibabacloud_tea_openapi.client.DaraCore.do_action", unavailable)
     with pytest.raises(CacheException) as caught:
-        Factory.init_with_config(config())
+        Factory.init_with_config(config(), sleeper=lambda _: None)
     assert caught.value.status_code == 503
     assert caught.value._retry_hint.not_before == 220
 
@@ -266,11 +303,13 @@ def test_plugin_uses_unfolded_retry_headers_only_once(wire, monkeypatch):
     )
     monkeypatch.setattr("alibabacloud_tea_openapi.client.DaraCore.do_action", Mock(return_value=response))
     with pytest.raises(CacheException) as caught:
-        Factory.init_with_config(config())
+        Factory.init_with_config(config(), sleeper=lambda _: None)
     assert caught.value.status_code == 503
     assert not hasattr(caught.value, "_retry_hint")
-    parse.assert_called_once_with(503, original_headers, "plugin")
-    assert parse.call_args.args[1] is original_headers
+    assert parse.call_count == 4
+    for call in parse.call_args_list:
+        assert call.args == (503, original_headers, "plugin")
+        assert call.args[1] is original_headers
 
 
 @pytest.mark.parametrize("status", [401, 403, 500, 503, None])
@@ -280,13 +319,16 @@ def test_plugin_error_keeps_category_status_and_code(wire, monkeypatch, status):
     from cloud_idaas.core import CacheException, ClientException, ServerException
 
     error = TeaException(
-        {"code": "denied", "message": "role unavailable; access_token=test-value",
-         "data": {"statusCode": status, "RequestId": "request", "internal": "private-response"}}
+        {
+            "code": "denied",
+            "message": "role unavailable; access_token=test-value",
+            "data": {"statusCode": status, "RequestId": "request", "internal": "private-response"},
+        }
     )
     monkeypatch.setattr(plugin_module, "Client", Mock(side_effect=error))
     expected = CredentialException if status is None else ClientException if status < 500 else ServerException
     with pytest.raises(CacheException) as caught:
-        Factory.init_with_config(config())
+        Factory.init_with_config(config(), sleeper=lambda _: None)
     assert isinstance(caught.value.cause, expected)
     actual = caught.value.cause
     assert actual.error_code == "denied" and actual.request_id == "request"
@@ -343,7 +385,7 @@ def test_reset_invalidates_old_provider_before_a_different_identity_is_initializ
 
 
 def test_plugin_identity_snapshot_does_not_expose_mutable_factory_state(wire):
-    Factory.init_with_config(config())
+    Factory.init_with_config(config(), sleeper=lambda _: None)
     snapshot = Factory.get_client_config()
     snapshot.client_id = "different"
     snapshot.http_configuration.user_agent_hostname = "different"
@@ -362,7 +404,7 @@ def test_plugin_identity_snapshot_does_not_expose_mutable_factory_state(wire):
     ],
 )
 def test_official_token_model_preserves_optional_issued_token_type(wire, token_response_extensions, issued_token_type):
-    Factory.init_with_config(config())
+    Factory.init_with_config(config(), sleeper=lambda _: None)
     credential = Factory.get_idaas_credential_provider().get_credential()
     assert credential.token_type == "Bearer"
     assert credential.access_token == "offline-access"
@@ -372,20 +414,51 @@ def test_official_token_model_preserves_optional_issued_token_type(wire, token_r
 @pytest.mark.parametrize(
     ("status", "payload", "exception", "code", "message"),
     [
-        (503, b'{"Code":"ServiceUnavailable","Message":"Temporarily unavailable"}', ServerException,
-         "ServiceUnavailable", "Temporarily unavailable"),
-        (502, b"Gateway diagnostic text", ServerException, "HTTP_502",
-         "Upstream returned HTTP 502 without a structured error response"),
-        (307, b'{"TokenResponse":{"AccessToken":"offline-access","ExpiresIn":100,"TokenType":"bearer"}}',
-         CredentialException, "HTTP_307", "Upstream returned an unexpected redirect (HTTP 307)"),
-        (200, b"Gateway diagnostic text", CredentialException, "InvalidCredentialResponse",
-         "Upstream returned an invalid response (HTTP 200)"),
-        (200, b"42", CredentialException, "InvalidCredentialResponse",
-         "Upstream returned an invalid response (HTTP 200)"),
+        (
+            503,
+            b'{"Code":"ServiceUnavailable","Message":"Temporarily unavailable"}',
+            ServerException,
+            "ServiceUnavailable",
+            "Temporarily unavailable",
+        ),
+        (
+            502,
+            b"Gateway diagnostic text",
+            ServerException,
+            "HTTP_502",
+            "Upstream returned HTTP 502 without a structured error response",
+        ),
+        (
+            307,
+            b'{"TokenResponse":{"AccessToken":"offline-access","ExpiresIn":100,"TokenType":"bearer"}}',
+            CredentialException,
+            "HTTP_307",
+            "Upstream returned an unexpected redirect (HTTP 307)",
+        ),
+        (
+            200,
+            b"Gateway diagnostic text",
+            CredentialException,
+            "InvalidCredentialResponse",
+            "Upstream returned an invalid response (HTTP 200)",
+        ),
+        (
+            200,
+            b"42",
+            CredentialException,
+            "InvalidCredentialResponse",
+            "Upstream returned an invalid response (HTTP 200)",
+        ),
     ],
 )
 def test_real_plugin_gateway_failure_keeps_request_id_from_headers(
-    wire, monkeypatch, status, payload, exception, code, message,
+    wire,
+    monkeypatch,
+    status,
+    payload,
+    exception,
+    code,
+    message,
 ):
     monkeypatch.setattr(Factory, "get_client_config", lambda: config())
 
@@ -403,7 +476,10 @@ def test_real_plugin_gateway_failure_keeps_request_id_from_headers(
 
     error = caught.value
     assert (error.status_code, error.error_code, error.request_id, error.error_message) == (
-        status, code, "gateway-request", message,
+        status,
+        code,
+        "gateway-request",
+        message,
     )
     assert error.cause is error.__cause__ is error.__context__ is None
 
@@ -448,10 +524,161 @@ def test_credential_chain_suppresses_only_its_tea_wire_debug(wire, signing_crede
 
     read_credential.side_effect = load_credential
     with caplog.at_level("DEBUG", logger="alibabacloud-tea"):
-        Factory.init_with_config(config())
+        Factory.init_with_config(config(), sleeper=lambda _: None)
         log_wire("after-call-probe")
 
     assert len(wire) == 1
     assert "credential-chain-probe" not in caplog.text
     assert "other-thread-probe" in caplog.text
     assert "after-call-probe" in caplog.text
+
+
+def test_plugin_gateway_throttling_retries_only_in_factory(wire, monkeypatch, caplog):
+    responses = [
+        (400, {"Code": "Throttling.Api", "Message": "private diagnostic"}),
+        (400, {"error_code": "Throttling.User"}),
+        (200, {"TokenResponse": {"AccessToken": "recovered", "ExpiresIn": 100, "TokenType": "bearer"}}),
+    ]
+
+    def send(request, runtime):
+        status, body = responses.pop(0)
+        return SimpleNamespace(
+            status_code=status, headers={"X-IDaaS-Request-Id": "reqpre_gateway"},
+            body=io.BytesIO(json.dumps(body).encode()),
+        )
+
+    monkeypatch.setattr("alibabacloud_tea_openapi.client.DaraCore.do_action", send)
+    sleeps = []
+    Factory.init_with_config(config(), sleeper=sleeps.append, random_source=lambda: 0.0)
+    assert Factory.get_idaas_credential_provider().get_bearer_token() == "recovered"
+    assert sleeps == [0.25, 0.5] and not responses
+    assert "errorCode=Throttling.Api requestId=reqpre_gateway" in caplog.text
+    assert "errorCode=Throttling.User requestId=reqpre_gateway" in caplog.text
+    assert "private diagnostic" not in caplog.text
+
+
+def test_plugin_pop_401(wire, monkeypatch):
+    from cloud_idaas.core import ClientException
+
+    response = SimpleNamespace(status_code=200, headers={"X-Ca-Request-Id": "reqdaily_401"},
+                               body=io.BytesIO(b'{"code":"401"}'))
+    send = Mock(return_value=response)
+    monkeypatch.setattr("alibabacloud_tea_openapi.client.DaraCore.do_action", send)
+    with pytest.raises(CacheException) as err:
+        Factory.init_with_config(config(), sleeper=lambda _: None)
+    assert isinstance(err.value.cause, ClientException)
+    assert (err.value.status_code, err.value.request_id) == (401, "reqdaily_401")
+    send.assert_called_once()
+
+
+def test_plugin_transient_retry_hint_and_safe_summary(wire, monkeypatch, caplog):
+    response = SimpleNamespace(
+        status_code=403, headers={"Retry-After": "6"},
+        body=io.BytesIO(b'{"Code":"primary_instance_in_transition","Message":"INTERNAL_SENTINEL"}'),
+    )
+    send = Mock(return_value=response)
+    monkeypatch.setattr("alibabacloud_tea_openapi.client.DaraCore.do_action", send)
+    sleep = Mock()
+    with pytest.raises(CacheException) as err:
+        Factory.init_with_config(config(), sleeper=sleep)
+    send.assert_called_once()
+    sleep.assert_not_called()
+    assert err.value.cause.error_message == "INTERNAL_SENTINEL"
+    assert err.value.cause.retry_after == 6
+    assert "INTERNAL_SENTINEL" not in f"{err.value} {err.value.cause!r} {caplog.text}"
+
+
+def _agents(headers):
+    return [value for key, value in headers.items() if key.lower() == "user-agent"]
+
+
+@pytest.mark.parametrize(
+    "configured, explicit, expected",
+    [
+        ("c" * 512, {}, "c" * 512),
+        ("c" * 513, {}, None),
+        ("bad\r\nconfig", {}, None),
+        ("configured", {"USER-AGENT": "x" * 512}, "x" * 512),
+        ("configured", {"User-Agent": "x" * 513}, "configured"),
+        ("configured", {"User-Agent": "bad\r\nvalue"}, "configured"),
+        ("configured", {"User-Agent": "non-ASCII: 中文"}, "configured"),
+        ("configured", {"User-Agent": "first", "user-agent": "last", "USER-AGENT": "bad\t"}, "last"),
+    ],
+)
+def test_plugin_signed_user_agent_reaches_prepared_request(vendor_session, monkeypatch, configured, explicit, expected):
+    from alibabacloud_tea_openapi.utils import Utils
+
+    monkeypatch.setenv("ALIBABA_CLOUD_USER_AGENT", "environment-probe")
+    selected = []
+    sign = Utils.get_authorization
+
+    def capture(request, *args):
+        signature = sign(request, *args)
+        selected.append((_agents(request.headers), signature))
+        return signature
+
+    def make_client(settings):
+        client = plugin_module._openapi_client(settings)
+        client.set_rpc_headers(explicit.copy())
+        return client
+
+    monkeypatch.setattr(Utils, "get_authorization", capture)
+    monkeypatch.setattr(plugin_module, "Client", make_client)
+    Factory.init_with_config(config(userAgent=configured))
+    sent = vendor_session.send.call_args.args[0].headers
+    assert selected == [(_agents(sent), sent["Authorization"])] and len(selected[0][0]) == 1
+    assert sent["Authorization"].startswith("ACS3-HMAC-SHA256 Credential=offline-id,")
+    actual = sent["User-Agent"]
+    if expected is None:
+        assert actual.startswith("idaas-python-core-alibabacloud-authentication-plugin/")
+    else:
+        assert actual == expected
+    assert len(actual.encode("ascii")) <= 512 and actual.isprintable()
+    assert "environment-probe" not in actual and "offline-secret" not in actual and "offline-id" not in actual
+
+
+def test_plugin_interleaved_tea_instances_preserve_headers_and_signatures(vendor_session, monkeypatch):
+    from alibabacloud_tea_openapi.client import Client
+    from alibabacloud_tea_openapi.models import Config, GlobalParameters, OpenApiRequest, Params
+    from alibabacloud_tea_openapi.utils import Utils
+    from darabonba.runtime import ExtendsParameters, RuntimeOptions
+
+    def settings(name):
+        return Config(
+            endpoint="eiam.example",
+            access_key_id=name,
+            access_key_secret="offline-secret",
+            user_agent=name + "/1",
+            global_parameters=GlobalParameters(headers={"user-agent": name + "/1"}),
+        )
+
+    first = plugin_module._openapi_client(settings("first"))
+    second = plugin_module._openapi_client(settings("second"))
+    ordinary = Client(Config(endpoint="ordinary.example", access_key_id="ordinary", access_key_secret="test-secret",
+                             user_agent="ordinary/1"))
+    params = Params(
+        action="GenerateOauthToken", version="2021-12-01", protocol="HTTPS", method="POST",
+        auth_type="AK", style="RPC", pathname="/", body_type="json", req_body_type="formData",
+    )
+    sign = Utils.get_authorization
+    request = OpenApiRequest(headers={"User-Agent": "first-request/1", "user-agent": "bad\r\n"})
+    runtime = RuntimeOptions(extends_parameters=ExtendsParameters(headers={"User-Agent": "extended/1"}))
+
+    def interleave(outgoing, algorithm, payload, key, secret):
+        if key == "first":
+            second.do_request(params, OpenApiRequest(), runtime)
+            ordinary.do_request(params, OpenApiRequest(), RuntimeOptions())
+        return sign(outgoing, algorithm, payload, key, secret)
+
+    monkeypatch.setattr(Utils, "get_authorization", interleave)
+    first.do_request(params, request, runtime)
+    second_headers, plain_headers, first_headers = [call.args[0].headers for call in vendor_session.send.call_args_list]
+    assert _agents(first_headers) == ["first-request/1"]
+    assert _agents(second_headers) == ["extended/1"]
+    assert "ordinary/1" in plain_headers["User-Agent"] and "AlibabaCloud" in plain_headers["User-Agent"]
+    for name, headers in (("first", first_headers), ("second", second_headers), ("ordinary", plain_headers)):
+        assert "Credential=" + name + "," in headers["Authorization"]
+    assert request.headers == {"User-Agent": "first-request/1", "user-agent": "bad\r\n"}
+    assert runtime.extends_parameters.headers == {"User-Agent": "extended/1"}
+    assert first._global_parameters.headers == {"user-agent": "first/1"}
+    assert second._global_parameters.headers == {"user-agent": "second/1"}
