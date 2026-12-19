@@ -38,9 +38,10 @@ class _ResponseError(CredentialException):
             code = getattr(source, "code", None) if parsed else None
             if not code or code == "None":
                 code = f"HTTP_{status}"
-            detail = getattr(source, "message", None) if parsed else None
-            message = detail or f"Upstream returned HTTP {status} without a structured error response"
+            message = f"Upstream returned HTTP {status} without a structured error response"
         super().__init__(code, message, request_id=request_id)
+        if parsed:
+            self.error_message = getattr(source, "message", None) or message
 
 
 def _classify_transport_error(error):
@@ -73,8 +74,19 @@ def _classify_transport_error(error):
 
 
 def _with_core(function, core):
+    namespace = {**function.__globals__, "DaraCore": core}
+    vendor_agent = namespace.get("_UserAgent")
+    if vendor_agent is not None:
+        # Tea 0.4.9 wraps the merged header again after signing. Keep the signed
+        # value and leave credential handling and other Tea clients untouched.
+        class RequestUserAgent(vendor_agent):
+            @staticmethod
+            def apply_user_agent_for_auth_type_with_snapshot(*args, **kwargs) -> None:
+                """Keep the User-Agent selected before signing."""
+
+        namespace["_UserAgent"] = RequestUserAgent
     return FunctionType(
-        function.__code__, {**function.__globals__, "DaraCore": core},
+        function.__code__, namespace,
         function.__name__, function.__defaults__, function.__closure__,
     )
 
@@ -137,7 +149,7 @@ def call_with_error_metadata(method, *args, https_proxy=None):
                 original_headers = getattr(raw, "headers", None)
                 response_hint = _retry_metadata.retry_hint(
                     response_status, original_headers if isinstance(original_headers, Mapping) else response_headers,
-                    "plugin",
+                    "plugin", allow_any_status=True,
                 )
             return response
 
@@ -162,6 +174,13 @@ def call_with_error_metadata(method, *args, https_proxy=None):
             raise _ResponseError(response_status, response_headers)
         if response_status is not None and 200 <= response_status < 300:
             body = response.get("body")
+            if (
+                response_status == 200 and isinstance(body, Mapping)
+                and body.get("code") in (401, "401") and not body.get("TokenResponse")
+            ):
+                failure = _ResponseError(401, response_headers)
+                failure.data = body
+                raise failure
             if body is not None and not isinstance(body, Mapping):
                 raise _ResponseError(response_status, response_headers)
         return response

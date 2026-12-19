@@ -5,6 +5,7 @@ import re
 import time
 from collections.abc import Mapping
 from contextlib import contextmanager
+from copy import copy
 from threading import get_ident
 
 from alibabacloud_eiam20211201.models import (
@@ -50,13 +51,46 @@ def _credential_client():
     return Client()
 
 
+def _normalized_headers(headers):
+    if not isinstance(headers, Mapping):
+        return headers
+    keys = [key for key in headers if isinstance(key, str) and key.lower() == "user-agent"]
+    if not keys:
+        return headers
+    logger = logging.getLogger(__name__)
+    if len(keys) > 1:
+        logger.warning("Multiple User-Agent headers provided; normalizing to a single User-Agent header")
+    result = {key: value for key, value in headers.items() if key not in keys}
+    for key in keys:
+        normalized = UserAgentConfig.normalize_user_agent_override(headers[key])
+        if normalized is None:
+            logger.warning("Ignoring invalid explicit User-Agent header")
+        else:
+            result["user-agent"] = normalized
+    return result
+
+
 def _openapi_client(config):
     from alibabacloud_eiam20211201.client import Client
 
     class TokenApiClient(Client):
+        def get_rpc_headers(self) -> dict[str, str] | None:
+            """Normalize the final per-request override before Tea signs it."""
+            return _normalized_headers(super().get_rpc_headers())
+
         def do_request(self, params, request, runtime):
+            request = copy(request)
+            request.headers = _normalized_headers(request.headers)
+            if runtime.extends_parameters is not None:
+                runtime = copy(runtime)
+                runtime.extends_parameters = copy(runtime.extends_parameters)
+                runtime.extends_parameters.headers = _normalized_headers(runtime.extends_parameters.headers)
             return call_with_error_metadata(
-                super().do_request, params, request, runtime, https_proxy=config.https_proxy,
+                super().do_request,
+                params,
+                request,
+                runtime,
+                https_proxy=config.https_proxy,
             )
 
     return TokenApiClient(config)
@@ -67,7 +101,9 @@ Client = _openapi_client
 
 
 def _identifier(value):
-    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value) and sanitize_diagnostic(value) == value:
+    if not isinstance(value, str) or sanitize_diagnostic(value) != value:
+        return None
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", value):
         return value
     return None
 
@@ -91,14 +127,16 @@ def _status_code(error, response):
 def _request_id(data, headers):
     headers = {key.lower(): value for key, value in headers.items()} if isinstance(headers, Mapping) else {}
     for value in (
+        data.get("request_id"),
         data.get("RequestId"),
         data.get("requestId"),
-        data.get("request_id"),
         data.get("requestid"),
         data.get("RequestID"),
+        headers.get("x-idaas-request-id"),
         headers.get("x-acs-request-id"),
         headers.get("x-acs-requestid"),
         headers.get("x-request-id"),
+        headers.get("x-ca-request-id"),
         headers.get("request-id"),
     ):
         if value != "None" and (safe := _identifier(value)) is not None:
@@ -115,14 +153,15 @@ def _public_error(error: Exception, response=None) -> ClientException | ServerEx
     data = data if isinstance(data, Mapping) else {}
     status = _status_code(error, response)
     raw_code = (
-        data.get("Code")
+        data.get("error")
+        or data.get("error_code")
+        or data.get("Code")
         or data.get("code")
-        or data.get("error")
         or getattr(error, "error_code", None)
         or getattr(error, "code", None)
     )
     code = _identifier(str(raw_code) if type(raw_code) is int else raw_code)
-    if code == "None":
+    if code == "None" or (code and not re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9._:-]{0,127}|[3-5][0-9]{2})", code)):
         code = None
     trace_id = (
         _request_id(data, getattr(error, "headers", None))
@@ -154,7 +193,9 @@ def _public_error(error: Exception, response=None) -> ClientException | ServerEx
         sampled = any(getattr(source, "_retry_hint_sampled", False) is True for source in (original, error))
         if not sampled and getattr(failure, "_retry_hint", None) is None:
             headers = getattr(error, "headers", None) or getattr(response, "headers", None)
-            _retry_metadata.attach_retry_hint(failure, _retry_metadata.retry_hint(status, headers, "plugin"))
+            _retry_metadata.attach_retry_hint(
+                failure, _retry_metadata.retry_hint(status, headers, "plugin", allow_any_status=True)
+            )
     return failure
 
 
@@ -166,7 +207,7 @@ class AlibabaCloudPluginCredentialProvider(PluginCredentialProvider):
 
         response = None
         try:
-            from alibabacloud_tea_openapi.models import Config
+            from alibabacloud_tea_openapi.models import Config, GlobalParameters
 
             config = Config()
             config.endpoint = self._process_openapi_endpoint(identity.openapi_endpoint)
@@ -175,8 +216,9 @@ class AlibabaCloudPluginCredentialProvider(PluginCredentialProvider):
                 "idaas-python-core-alibabacloud-authentication-plugin",
                 "cloud-idaas-core-alibabacloud-authentication-plugin",
             )
-            # Tea appends this fragment to its official UA.
-            config.user_agent = UserAgentConfig.get_user_agent_message(http_config, components=(component,))
+            user_agent = UserAgentConfig.get_user_agent_message(http_config, primary_component=component)
+            config.user_agent = user_agent  # Prevent Tea from consulting ALIBABA_CLOUD_USER_AGENT.
+            config.global_parameters = GlobalParameters(headers={"user-agent": user_agent})
             config.connect_timeout = http_config.connect_timeout
             config.read_timeout = http_config.read_timeout
             # An explicit false forces direct EIAM connections. An omitted
